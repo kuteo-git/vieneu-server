@@ -1,6 +1,6 @@
 """
-VieNeu-TTS server — reads Vietnamese for xiaozhi-server (TTS type=custom).
-Accepts POST JSON {"input": "<text>"} -> returns WAV bytes. Default port 8002.
+VieNeu-TTS server: Vietnamese speech over OpenAI's audio API (POST /v1/audio/speech -> WAV).
+Default port 8002.
 
 Production config (see run_vieneu.sh): VieNeu-TTS v3.3.0 upstream, mode=v3turbo
 on its torch-free ONNX Runtime engine -- which measured FASTER than the MLX port
@@ -42,7 +42,7 @@ MODE = os.environ.get("VIENEU_MODE", "v3turbo")
 # source of truth a file you can actually listen to, and survives reinstalling the package
 # (tts.save_voices() defaults to writing INSIDE site-packages, which pip wipes).
 VOICE_REFS_DIR = Path(os.environ.get(
-    "VIENEU_VOICE_REFS_DIR", Path(__file__).resolve().parent / "models" / "voice-refs"))
+    "VIENEU_VOICE_REFS_DIR", Path(__file__).resolve().parent / "voice-refs"))
 # Which engine backs Vieneu(). Unset = the package default (torch-free ONNX on CPU), which is
 # production. A LoRA fine-tune runs there too once its weights are put into upstream's ONNX
 # graphs (VIENEU_ONNX_DIR; VieNeu-TTS-upstream finetune/trucly/to_onnx.py), with BACKBONE_REPO
@@ -689,7 +689,7 @@ async def synth_from(body: dict):
     emotion = (body.get("emotion") or body.get("style") or "").strip().lower()
     style = STYLE_LABELS.get(emotion, emotion) if emotion else None
     # Strip Chinese/CJK characters (VieNeu is a Vietnamese TTS; Chinese text causes a "no speech tokens" error)
-    text = re.sub(r"[　-鿿＀-￯]", " ", text).strip()
+    text = re.sub(r"\s+", " ", re.sub(r"[　-鿿＀-￯]", " ", text)).strip()
     # Normalize emotion tags the LLM wrote with missing brackets ([cười / cười] -> [cười])
     text = _fix_cues(text)
     # Known abbreviations -> spoken Vietnamese. MUST precede _fix_allcaps, which would otherwise

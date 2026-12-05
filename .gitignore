@@ -1,0 +1,11 @@
+.venv/
+.venv-trucly/
+__pycache__/
+.pytest_cache/
+# Model weights (a fine-tuned voice), downloaded or trained, never committed.
+models/
+# Cloned-voice clips are a person's voice: kept on the machine that speaks them.
+voice-refs/*.wav
+voice-refs/*.codes-from
+*.bak
+*.bak-*
