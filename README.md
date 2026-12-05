@@ -47,8 +47,8 @@ spoken in `VIENEU_FALLBACK_VOICE` rather than refused.
 - Clones. Every `voice-refs/<name>.wav` is enrolled when the server starts, as the voice `<name>`.
   A clip of 3 to 8 seconds of one person is enough; [voice-refs/README.md](voice-refs/README.md)
   explains how to choose it. The clips are not in this repository: a clone is somebody's voice.
-- Remote voices. `VIENEU_REMOTE_VOICES="Trúc Ly Nam=http://127.0.0.1:8015"` sends requests for
-  that voice to the instance that speaks it (a fine-tuned model, say), and speaks them in the
+- Remote voices. `VIENEU_REMOTE_VOICES="Name=http://127.0.0.1:8015"` sends requests for that
+  voice to another instance that speaks it (a fine-tuned model, say), and speaks them in the
   default voice if that instance does not answer.
 
 ## Who uses it
@@ -69,14 +69,11 @@ python3.12 -m venv .venv
 
 The first start downloads the model from Hugging Face.
 
-The three `run_vieneu*.sh` scripts are the instances one household runs, each with its own port and
-voice, kept running by launchd:
-
-| Script | Port | For |
-|---|---|---|
-| `run_vieneu.sh` | 8002 | a voice assistant and Home Assistant |
-| `run_vieneu_narration.sh` | 8004 | narrating films, so a change there cannot change the assistant's voice |
-| `run_vieneu_trucly.sh` | 8015 | "Trúc Ly Nam", a LoRA fine-tune, its weights in `models/vieneu-trucly-nam` |
+`run_vieneu.sh` is the instance one household runs on `:8002`, kept running by launchd. It speaks
+for a voice assistant, Home Assistant and film narration. It loads "Trúc Ly Nam", a LoRA fine-tune
+merged into VieNeu's ONNX graphs (weights in `models/vieneu-trucly-nam`, not in this repository),
+which still carries every preset voice. One process with no clones takes about 1.1 GB. A cloned
+voice loads an encoder worth about 1 GB more, and each extra instance costs its own model.
 
 ## Settings
 

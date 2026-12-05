@@ -46,7 +46,7 @@ VOICE_REFS_DIR = Path(os.environ.get(
 # Which engine backs Vieneu(). Unset = the package default (torch-free ONNX on CPU), which is
 # production. A LoRA fine-tune runs there too once its weights are put into upstream's ONNX
 # graphs (VIENEU_ONNX_DIR; VieNeu-TTS-upstream finetune/trucly/to_onnx.py), with BACKBONE_REPO
-# at its merged model for the voices json + speaker encoder (see run_vieneu_trucly.sh).
+# at its merged model for the voices json + speaker encoder (see run_vieneu.sh).
 # backend=pytorch + device=mps runs the merged weights directly, ~2.5x slower.
 ENGINE_KWARGS = {k: v for k, v in {
     "backend": os.environ.get("VIENEU_BACKEND"),

@@ -1,4 +1,4 @@
-# .venv-trucly (Python 3.12, macOS) -- the FALLBACK engine for run_vieneu_trucly.sh.
+# .venv-trucly (Python 3.12, macOS) -- the FALLBACK engine for run_vieneu.sh.
 # "Trúc Ly Nam" normally runs on the ONNX engine from .venv (its LoRA put into the
 # ONNX graphs); this venv runs the merged PyTorch weights on MPS instead, ~2.5x slower.
 # torch >= 2.13 is required: 2.8 returns wrong numbers on MPS (found while training the LoRA).
