@@ -51,6 +51,12 @@ spoken in `VIENEU_FALLBACK_VOICE` rather than refused.
   that voice to the instance that speaks it (a fine-tuned model, say), and speaks them in the
   default voice if that instance does not answer.
 
+## Who uses it
+
+[robot-esp32](https://github.com/kuteo-git/robot-esp32), a Vietnamese voice assistant server,
+speaks every reply through `:8002`. Home Assistant can use it as an OpenAI-shaped text to speech
+service for announcements. Nothing here depends on either.
+
 ## Install
 
 Python 3.12, macOS or Linux.
