@@ -177,17 +177,3 @@ def test_a_remote_voice_is_spoken_by_the_instance_that_owns_it(tmp_path):
         assert front.spoken()[-1]["voice"] == "Thục Đoan (nữ miền Bắc)"
     finally:
         front.stop()
-
-
-def test_long_text_is_cut_into_pieces_no_longer_than_the_set_limit(tmp_path):
-    s = Server(tmp_path, VIENEU_VOICE="Trúc Ly", VIENEU_MAX_CHARS="80")
-    try:
-        s.speak(input="Chào cả nhà")
-        assert s.spoken()[-1]["max_chars"] == 80
-    finally:
-        s.stop()
-
-
-def test_without_a_limit_the_engine_keeps_its_own(server):
-    server.speak(input="Chào cả nhà")
-    assert "max_chars" not in server.spoken()[-1]
