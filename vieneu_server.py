@@ -82,6 +82,12 @@ BOOT_VOICE = VOICE
 # v3turbo engine resolves all three. Callers that don't care about style just omit the field.
 STYLE_LABELS = {"natural": "tu_nhien", "storytelling": "doc_truyen", "news": "tin_tuc"}
 
+# Longest text the engine synthesizes in one piece; longer text is split at punctuation and
+# joined with the engine's own pauses. Memory grows faster than the audio and is never given
+# back: one 25 s piece left the process at 3.3 GB, 11 s pieces stay near 1.6 GB (2026-12-05).
+# 0 keeps the package default (256).
+MAX_CHARS = int(os.environ.get("VIENEU_MAX_CHARS", "0"))
+
 
 def _make_silent_wav(ms=150, rate=24000):
     buf = io.BytesIO()
@@ -705,6 +711,8 @@ async def synth_from(body: dict):
     t0 = time.perf_counter()
     try:
         infer_kwargs = {"style": style} if style else {}
+        if MAX_CHARS:
+            infer_kwargs["max_chars"] = MAX_CHARS
         audio = tts.infer(text, voice=chosen_voice, **infer_kwargs)
         with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as tmp:
             path = tmp.name
