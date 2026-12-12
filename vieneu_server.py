@@ -29,7 +29,6 @@ import httpx
 import uvicorn
 
 from _logsetup import make_logger, install_request_logging
-import codec_windows
 
 log = make_logger("vieneu")
 
@@ -252,8 +251,6 @@ def _trim_silence(data, keep_ms=180, thr=0.012):
 log(f"nạp VieNeu-TTS (mode={MODE}, giọng {VOICE}"
     + "".join(f", {k}={v}" for k, v in ENGINE_KWARGS.items()) + ")...")
 tts = Vieneu(mode=MODE, **ENGINE_KWARGS)
-if codec_windows.install(getattr(tts, "engine", None)):
-    log(f"codec giải mã từng {codec_windows.WINDOW_FRAMES} frame (decode_step), không giải cả câu")
 if REMOTE_VOICES:
     log(f"giọng chuyển tiếp: {REMOTE_VOICES}")
 

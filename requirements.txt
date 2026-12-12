@@ -1,4 +1,4 @@
-# vieneu_server.py on Python 3.12, pinned to the versions that run in production (2026-12-05).
+# vieneu_server.py on Python 3.12, pinned to the versions that run in production (2026-12-12).
 # Install: python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
 annotated-doc==0.0.4
 annotated-types==0.7.0
@@ -75,4 +75,4 @@ typing-extensions==4.15.0
 typing-inspection==0.4.2
 urllib3==2.7.0
 uvicorn==0.49.0
-vieneu==3.8.3
+vieneu==3.8.7
