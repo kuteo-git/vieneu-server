@@ -17,18 +17,21 @@ import time
 import unicodedata
 import json
 import wave
-import tempfile
+import asyncio
+import struct
+import threading
 from pathlib import Path
 import numpy as np
 from datetime import datetime
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from vieneu import Vieneu
 import httpx
 import uvicorn
 
 from _logsetup import make_logger, install_request_logging
+from shaping import Shaper, pcm16
 
 log = make_logger("vieneu")
 
@@ -95,157 +98,18 @@ def _make_silent_wav(ms=150, rate=24000):
 
 SILENT_WAV = _make_silent_wav()
 
-# Target loudness (0..1 of full-scale). Lower this if you hear crackling/clipping.
+# The server's sound on top of the engine's (shaping.py): silence trimmed, a high shelf for a
+# dull voice, then a boost under a soft ceiling.
+# Ceiling of the boost's limiter (0..1 of full scale). Lower this if you hear crackling.
 TARGET_PEAK = float(os.environ.get("VIENEU_PEAK", "0.97"))
-MAX_GAIN = float(os.environ.get("VIENEU_MAX_GAIN", "10"))
-
-
-def _normalize_wav(data):
-    """Peak-normalize the WAV PCM16 for even loudness (VieNeu outputs low amplitude)."""
-    try:
-        with wave.open(io.BytesIO(data), "rb") as w:
-            params = w.getparams()
-            frames = w.readframes(w.getnframes())
-        s = np.frombuffer(frames, dtype=np.int16).astype(np.float32)
-        if s.size == 0:
-            return data
-        peak = float(np.abs(s).max())
-        if peak < 1:
-            return data
-        gain = min((TARGET_PEAK * 32767.0) / peak, MAX_GAIN)
-        if gain <= 1.0:
-            return data
-        s = np.clip(s * gain, -32768, 32767).astype(np.int16)
-        out = io.BytesIO()
-        with wave.open(out, "wb") as w:
-            w.setparams(params)
-            w.writeframes(s.tobytes())
-        return out.getvalue()
-    except Exception:
-        return data
-
-
-# Boost LOUDNESS for TTS without touching the device (costs nothing on the ESP32 side):
-# gain + soft-limiter (compress peaks with tanh -> smooth, no clipping/crackle). Device is
-# already at max volume + VieNeu peaks at ~-1.8dB so plain gain can't go louder; peaks must
-# be compressed to raise the RMS instead.
-BOOST_DB = float(os.environ.get("VIENEU_BOOST_DB", "3.5"))  # +3.5dB ~= +50% loudness
-# Pitch shift for a more "cutesy"/playful voice. >1 = higher+faster (resample). 1.0=off. ~1.06-1.10 is a good amount.
-PITCH = float(os.environ.get("VIENEU_PITCH", "1.0"))
-
-
-def _boost_wav(data, gain_db=BOOST_DB, peak=TARGET_PEAK):
-    if gain_db <= 0:
-        return data
-    try:
-        with wave.open(io.BytesIO(data), "rb") as w:
-            params = w.getparams()
-            frames = w.readframes(w.getnframes())
-        s = np.frombuffer(frames, dtype=np.int16).astype(np.float32)
-        if s.size == 0:
-            return data
-        s *= 10.0 ** (gain_db / 20.0)
-        ceil = peak * 32767.0
-        knee = 0.92 * ceil  # late compression (peaks only) -> the body + louder syllables pass through at full gain = louder overall
-        a = np.abs(s)
-        over = a > knee
-        # portion above the knee -> soft-saturate back under the ceiling (tanh), keep the body at full gain
-        s[over] = np.sign(s[over]) * (knee + (ceil - knee) * np.tanh((a[over] - knee) / (ceil - knee)))
-        s = np.clip(s, -ceil, ceil).astype(np.int16)
-        out = io.BytesIO()
-        with wave.open(out, "wb") as w:
-            w.setparams(params)
-            w.writeframes(s.tobytes())
-        return out.getvalue()
-    except Exception:
-        return data
-
-
-# High-shelf EQ for a voice that comes out dull: "Trúc Ly Nam" (LoRA) inherits v3.0.5's
-# Trúc Ly, ~10dB short of the presets above 4kHz. Done on the FFT -> zero-phase, no scipy.
-# The peak is held where it was, so the boost/limiter after it sees the same headroom.
-# 0 = off (the default; the presets need none).
+# Loudness for TTS without touching the device: +3.5dB ~= +50% louder. The device is already at
+# full volume and VieNeu peaks near -1.8dB, so the peaks are bent under the ceiling to raise
+# the body instead.
+BOOST_DB = float(os.environ.get("VIENEU_BOOST_DB", "3.5"))
+# High shelf for a voice that comes out dull: "Trúc Ly Nam" (LoRA) inherits v3.0.5's Trúc Ly,
+# ~10dB short of the presets above 4kHz. 0 = off (the default; the presets need none).
 EQ_HIGH_DB = float(os.environ.get("VIENEU_EQ_HIGH_DB", "0"))
 EQ_HIGH_HZ = float(os.environ.get("VIENEU_EQ_HIGH_HZ", "3000"))   # corner: half the gain (in dB) here, full gain well above
-
-
-def _eq_wav(data, gain_db=EQ_HIGH_DB, corner_hz=EQ_HIGH_HZ):
-    if abs(gain_db) < 0.1:
-        return data
-    try:
-        with wave.open(io.BytesIO(data), "rb") as w:
-            params = w.getparams()
-            frames = w.readframes(w.getnframes())
-        s = np.frombuffer(frames, dtype=np.int16).astype(np.float32)
-        if s.size < 2 or params.nchannels != 1:
-            return data
-        f = np.fft.rfftfreq(s.size, 1.0 / params.framerate)
-        f[0] = 1e-3
-        shelf_db = gain_db / (1.0 + (corner_hz / f) ** 2)
-        y = np.fft.irfft(np.fft.rfft(s) * 10.0 ** (shelf_db / 20.0), s.size)
-        peak, new_peak = float(np.abs(s).max()), float(np.abs(y).max())
-        if new_peak > peak > 0:
-            y *= peak / new_peak
-        out = io.BytesIO()
-        with wave.open(out, "wb") as w:
-            w.setparams(params)
-            w.writeframes(np.clip(y, -32768, 32767).astype(np.int16).tobytes())
-        return out.getvalue()
-    except Exception:
-        return data
-
-
-def _pitch_wav(data, ratio=PITCH):
-    """Pitch-shift the voice (resampling changes both pitch+tempo). ratio>1 = higher + faster ('cutesy')."""
-    if abs(ratio - 1.0) < 1e-3:
-        return data
-    try:
-        with wave.open(io.BytesIO(data), "rb") as w:
-            params = w.getparams()
-            frames = w.readframes(w.getnframes())
-        s = np.frombuffer(frames, dtype=np.int16).astype(np.float32)
-        if s.size < 2:
-            return data
-        n = s.size
-        new_n = max(2, int(n / ratio))
-        out = np.interp(np.linspace(0, n - 1, new_n), np.arange(n), s)
-        out = np.clip(out, -32768, 32767).astype(np.int16)
-        o = io.BytesIO()
-        with wave.open(o, "wb") as w:
-            w.setparams(params)
-            w.writeframes(out.tobytes())
-        return o.getvalue()
-    except Exception:
-        return data
-
-
-def _trim_silence(data, keep_ms=180, thr=0.012):
-    """Trim EXCESS silence at the start/end. VieNeu v3 occasionally produces a very long SILENT
-    TAIL when it hits an emotion tag (e.g. [thở dài] can sometimes trail off into 15s of silence)
-    -> the robot waits too long before speaking again. Keep ~180ms for naturalness, trim the rest."""
-    try:
-        with wave.open(io.BytesIO(data), "rb") as w:
-            params = w.getparams()
-            sr = w.getframerate()
-            frames = w.readframes(w.getnframes())
-        s = np.frombuffer(frames, dtype=np.int16)
-        if s.size == 0:
-            return data
-        a = np.abs(s.astype(np.float32)) / 32768.0
-        above = np.where(a > thr)[0]
-        if above.size == 0:
-            return data
-        keep = int(sr * keep_ms / 1000)
-        start = max(0, above[0] - keep)
-        end = min(len(s), above[-1] + keep)
-        s = s[start:end]
-        out = io.BytesIO()
-        with wave.open(out, "wb") as w:
-            w.setparams(params)
-            w.writeframes(s.tobytes())
-        return out.getvalue()
-    except Exception:
-        return data
 
 
 log(f"nạp VieNeu-TTS (mode={MODE}, giọng {VOICE}"
@@ -640,12 +504,30 @@ async def openai_speech(req: Request):
             status_code=400,
         )
 
+    # OpenAI's `stream_format`: "audio" is the audio itself as it is made. Asked for here, the
+    # WAV header names no length, so a caller that wants a file it can hand on whole (a speaker
+    # fetching a URL, a cache) leaves it out and gets exact lengths as before.
+    stream = body.get("stream_format")
+    if stream not in (None, "audio"):
+        return Response(
+            content=json.dumps({
+                "error": {
+                    "message": f"stream_format {stream!r} is not supported; this server streams \"audio\"",
+                    "type": "invalid_request_error",
+                    "param": "stream_format",
+                }
+            }),
+            media_type="application/json",
+            status_code=400,
+        )
+
     # `instructions` is OpenAI's word for what this server calls an emotion.
     # Passed through under the old name so the one synthesis path stays.
     return await synth_from({
         "input": body.get("input"),
         "voice": body.get("voice"),
         "emotion": body.get("instructions") or body.get("emotion"),
+        "stream": stream == "audio",
     })
 
 
@@ -702,26 +584,86 @@ async def synth_from(body: dict):
         log("text rỗng -> trả WAV câm", level="WARNING")
         return Response(content=SILENT_WAV, media_type="audio/wav")
     log(f"TTS [{voice_name or VOICE}]{f' ({style})' if style else ''}: {text}")
-    t0 = time.perf_counter()
-    try:
-        infer_kwargs = {"style": style} if style else {}
-        audio = tts.infer(text, voice=chosen_voice, **infer_kwargs)
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as tmp:
-            path = tmp.name
-        try:
-            tts.save(audio, path)
-            with open(path, "rb") as f:
-                data = f.read()
-        finally:
-            os.unlink(path)
-        out = _pitch_wav(_boost_wav(_eq_wav(_trim_silence(data))))
+    spoken = Spoken(text, voice_name or VOICE, chosen_voice, style)
+    if body.get("stream"):
+        return StreamingResponse(spoken.streamed(), media_type="audio/wav")
+    return Response(content=await spoken.whole(), media_type="audio/wav")
+
+
+# One utterance at a time reaches the engine, whoever asks: ONNX on the CPU is one session, and
+# the work runs off the event loop, so /health and the next request's clean-up are answered
+# while a long line is still being made.
+_engine = threading.Lock()
+
+
+class Spoken:
+    """One utterance, made block by block (shaping.py) and answered whole or as it is made."""
+
+    def __init__(self, text, name, voice, style):
+        self.text, self.name, self.voice = text, name, voice
+        self.kwargs = {"style": style} if style else {}
+
+    def blocks(self, stop=None):
+        """The shaped PCM16 blocks, in order. Holds the engine only while it generates."""
+        shaper = Shaper(tts.sample_rate, eq_db=EQ_HIGH_DB, eq_hz=EQ_HIGH_HZ, boost_db=BOOST_DB, peak=TARGET_PEAK)
+        t0 = time.perf_counter()
+        first = None
+        with _engine:
+            for audio in tts.infer_stream(self.text, voice=self.voice, **self.kwargs):
+                if stop is not None and stop.is_set():
+                    log(f"bỏ dở [{self.name}]: người nghe đã đi")
+                    return
+                block = shaper.push(pcm16(audio))
+                if block.size:
+                    first = first if first is not None else time.perf_counter() - t0
+                    yield block
+        yield shaper.finish()
         dt = time.perf_counter() - t0
-        gen = f"{int(dt)//60:02d}:{dt % 60:04.1f}"   # MM:SS.s
-        log(f"xong [{voice_name or VOICE}] -> WAV {len(out)//1024} KB (gen {gen})")
-        return Response(content=out, media_type="audio/wav")
-    except Exception as e:
-        log(f"không tổng hợp được {text!r}: {e}", level="ERROR")
-        return Response(content=SILENT_WAV, media_type="audio/wav")
+        log(f"xong [{self.name}] (tiếng đầu {first or dt:.2f}s, gen {int(dt)//60:02d}:{dt % 60:04.1f})")
+
+    async def whole(self):
+        try:
+            blocks = await asyncio.get_running_loop().run_in_executor(None, lambda: list(self.blocks()))
+        except Exception as e:
+            log(f"không tổng hợp được {self.text!r}: {e}", level="ERROR")
+            return SILENT_WAV
+        return _wav_header(tts.sample_rate, sum(b.size for b in blocks)) + b"".join(b.tobytes() for b in blocks)
+
+    async def streamed(self):
+        """A WAV header that names no length, then each block as the engine finishes it.
+
+        Made at the engine's own pace in a worker, not the listener's: a speaker reading the
+        stream in real time would otherwise hold the engine for the length of the sentence.
+        """
+        loop = asyncio.get_running_loop()
+        queue = asyncio.Queue()
+        stop = threading.Event()
+
+        def make():
+            try:
+                for block in self.blocks(stop):
+                    loop.call_soon_threadsafe(queue.put_nowait, block)
+            except Exception as e:
+                log(f"không tổng hợp được {self.text!r}: {e}", level="ERROR")
+            finally:
+                loop.call_soon_threadsafe(queue.put_nowait, None)
+
+        loop.run_in_executor(None, make)
+        yield _wav_header(tts.sample_rate, None)
+        try:
+            while (block := await queue.get()) is not None:
+                yield block.tobytes()
+        finally:
+            stop.set()
+
+
+def _wav_header(rate, samples):
+    """A mono 16-bit WAV header; `samples` None for a stream whose length is not known yet,
+    which readers take as "until the data ends"."""
+    data = 0xFFFFFFFF if samples is None else samples * 2
+    riff = 0xFFFFFFFF if samples is None else 36 + data
+    return (b"RIFF" + struct.pack("<I", riff) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16)
+            + b"data" + struct.pack("<I", data))
 
 
 if __name__ == "__main__":

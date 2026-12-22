@@ -20,7 +20,6 @@ export VIENEU_FALLBACK_VOICE="Trúc Ly Nam"
 export VIENEU_VOICE_REFS_DIR="$PWD/models/voice-refs-none"        # no clones: enrolling one loads an encoder worth ~1 GB
 export VIENEU_PORT=8002
 export VIENEU_BOOST_DB=2.5                                         # lowered from 3.0 on 2026-07-25: the R1's amplifier crackled at 3.0/3.5 with a clean WAV
-export VIENEU_PITCH=1.0
 export VIENEU_EQ_HIGH_DB=9                                         # +9dB high shelf: v3.0.5's Trúc Ly, and so the LoRA, is ~10dB dull above 4kHz. +12 sounded too bright on the robot (2026-10-11); +9 measures level with the presets
 export VIENEU_EQ_HIGH_HZ=3000
 exec python vieneu_server.py

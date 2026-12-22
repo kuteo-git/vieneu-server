@@ -33,7 +33,7 @@ the settings below). Empty text after all that is answered with 150 ms of silenc
 
 | Request | Answer |
 |---|---|
-| `POST /v1/audio/speech` `{input, voice?, instructions?, response_format?}` | WAV. `instructions` is the reading style: `natural`, `storytelling` or `news`. `response_format` other than `wav` is refused with 400, as is an empty `input` |
+| `POST /v1/audio/speech` `{input, voice?, instructions?, response_format?, stream_format?}` | WAV. `instructions` is the reading style: `natural`, `storytelling` or `news`. `stream_format: "audio"` sends the audio as it is made, the first of it in about 0.1 s, under a header that names no length; without it the WAV comes whole with exact lengths, the same samples. `response_format` other than `wav` is refused with 400, as is an empty `input` or another `stream_format` |
 | `GET /health` | the default voice, every voice, the remote voices |
 | `GET /voice` | the default voice and the list |
 | `POST /voice?name=<voice>` | changes the default voice until the server restarts |
@@ -90,10 +90,9 @@ All are environment variables.
 | `VIENEU_MODE` | `v3turbo` | VieNeu's mode |
 | `VIENEU_BACKEND`, `VIENEU_DEVICE` | the package's | `pytorch` and `mps` run PyTorch weights (`requirements-trucly.txt`) |
 | `VIENEU_BACKBONE_REPO`, `VIENEU_ONNX_DIR` | the package's | a fine-tuned model |
-| `VIENEU_BOOST_DB` | `3.5` | gain after levelling |
-| `VIENEU_PEAK`, `VIENEU_MAX_GAIN` | `0.97`, `10` | levelling |
+| `VIENEU_BOOST_DB` | `3.5` | gain, its peaks bent under the ceiling |
+| `VIENEU_PEAK` | `0.97` | the ceiling, of full scale |
 | `VIENEU_EQ_HIGH_DB`, `VIENEU_EQ_HIGH_HZ` | `0`, `3000` | a high shelf, for a dull voice |
-| `VIENEU_PITCH` | `1.0` | above 1 is higher |
 
 ## Tests
 
