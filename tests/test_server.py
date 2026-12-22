@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -177,3 +178,47 @@ def test_a_remote_voice_is_spoken_by_the_instance_that_owns_it(tmp_path):
         assert front.spoken()[-1]["voice"] == "Thục Đoan (nữ miền Bắc)"
     finally:
         front.stop()
+
+
+def _arrivals(server, **body):
+    """The answer's bytes with the time each read arrived, read as a listener would."""
+    req = urllib.request.Request(f"http://127.0.0.1:{server.port}/v1/audio/speech",
+                                 data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json"})
+    t0 = time.monotonic()
+    reads = []
+    with urllib.request.urlopen(req, timeout=10) as r:
+        while chunk := r.read1(65536):
+            reads.append((time.monotonic() - t0, chunk))
+    return reads
+
+
+def test_a_streamed_answer_sounds_before_the_engine_has_finished(server):
+    reads = _arrivals(server, input="Đọc chậm một câu", stream_format="audio")
+    audio_at = [t for t, chunk in reads if chunk[:4] != b"RIFF"]
+    assert audio_at, "no audio after the header"
+    assert audio_at[0] < reads[-1][0] - 0.5  # the fake engine takes 1.5 s; the first sound comes long before
+
+
+def test_a_streamed_answer_is_the_same_sound_as_a_whole_one(server):
+    streamed = b"".join(chunk for _, chunk in _arrivals(server, input="Xin chào", stream_format="audio"))
+    _, _, whole = server.speak(input="Xin chào")
+    assert streamed[:4] == b"RIFF" and struct.unpack("<I", streamed[40:44])[0] == 0xFFFFFFFF
+    assert struct.unpack("<I", whole[40:44])[0] == len(whole) - 44
+    assert streamed[44:] == whole[44:]
+
+
+def test_a_stream_format_other_than_audio_is_refused(server):
+    status, _, body = server.speak(input="Xin chào", stream_format="sse")
+    assert status == 400 and b"stream_format" in body
+
+
+def test_health_is_answered_while_a_line_is_being_made(server):
+    import threading
+    speaking = threading.Thread(target=server.speak, kwargs={"input": "Đọc chậm một câu"})
+    speaking.start()
+    time.sleep(0.3)
+    t0 = time.monotonic()
+    assert server.get("/health")
+    assert time.monotonic() - t0 < 0.3
+    speaking.join()
